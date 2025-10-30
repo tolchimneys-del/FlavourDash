@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flavour Run — Prototype</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Phaser 3 CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="game-container"></div>
+
+  <!-- HUD / Shop overlay -->
+  <div id="ui">
+    <div class="topbar">
+      <div id="scoreboard">
+        <div>Flavor: <span id="flavorPoints">0</span></div>
+        <div>Distance: <span id="distance">0</span>m</div>
+      </div>
+      <div class="controls">
+        <button id="toggleMusic">Music: On</button>
+        <button id="toggleFaith">Scripture: On</button>
+        <button id="openShop">Shop</button>
+        <button id="pauseBtn">Pause</button>
+      </div>
+    </div>
+
+    <!-- scripture popup -->
+    <div id="scripture" class="hidden"></div>
+
+    <!-- Simple shop modal -->
+    <div id="shopModal" class="modal hidden">
+      <div class="modal-content">
+        <h3>Shop</h3>
+        <div id="shopItems">
+          <!-- filled by JS -->
+        </div>
+        <button id="closeShop">Close</button>
+      </div>
+    </div>
+
+    <!-- End run modal -->
+    <div id="endModal" class="modal hidden">
+      <div class="modal-content">
+        <h2>Run Over</h2>
+        <p>Flavor Points: <span id="endFlavor">0</span></p>
+        <p>Distance: <span id="endDistance">0</span> m</p>
+        <button id="restartBtn">Play Again</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>html,body { height:100%; margin:0; font-family: Arial, Helvetica, sans-serif; background: #f6f6f6; }
+#game-container { width: 100%; height: calc(100vh - 70px); background: #a0d8ff; }
+#ui { position: absolute; top:0; left:0; right:0; pointer-events: none; }
+.topbar {
+  display:flex; justify-content:space-between; align-items:center;
+  padding:8px 12px; gap:10px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.9), rgba(255,255,255,0.6));
+  box-shadow:0 2px 6px rgba(0,0,0,0.08);
+  pointer-events: auto;
+}
+#scoreboard { display:flex; gap:16px; font-weight:600; color:#333; }
+.controls button { margin-left:8px; }
+button { padding:8px 10px; border-radius:8px; border:1px solid #ddd; background:white; cursor:pointer; }
+button:active{ transform: translateY(1px); }
+
+#scripture {
+  position:absolute; left:50%; transform:translateX(-50%); top:80px;
+  background: rgba(255,255,255,0.95); padding:12px 18px; border-radius:10px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.15); font-weight:600; pointer-events:none;
+}
+.hidden { display:none; }
+
+.modal {
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+  background: rgba(0,0,0,0.5); width:100%; height:100%; display:flex; align-items:center; justify-content:center;
+  pointer-events:auto;
+}
+.modal .modal-content {
+  width:90%; max-width:480px; background:white; padding:20px; border-radius:12px; text-align:center;
+}
+#shopItems { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; margin:12px 0; }
+.shop-card { border:1px solid #eee; padding:10px; border-radius:8px; width:140px; background:#fafafa; }
+.shop-card button { margin-top:8px; }
+#endModal .modal-content button { margin-top:12px; }// Flavour Run - Phaser 3 prototype
+// Single-file JS logic for the core gameplay, shop overlay and scripture popups.
+
+// CONFIG & CONSTANTS
+const CONFIG = {
+  width: window.innerWidth,
+  height: window.innerHeight - 70, // reserve UI bar
+  laneY: null, // computed later
+  lanesX: [],  // will be set to three x positions
+  baseSpeed: 220,
+  speedIncreaseInterval: 6000, // ms
+  speedStep: 25,
+  spawnInterval: 800,
+  scriptureDisplayMs: 2600,
+  flavorCoinValues: { original: 10, milky: 15, chocolate: 20 },
+  powerUpDurations: { boost: 3000, magnet: 6000, glide: 2500 },
+};
+
+// SCRIPTURE POOL (short verses)
+const SCRIPTURES = [
+  "Taste and see that the LORD is good. — Psalm 34:8",
+  "The joy of the Lord is your strength. — Nehemiah 8:10",
+  "Let your light shine. — Matthew 5:16",
+  "Be strong and courageous. — Joshua 1:9",
+  "I will never leave you nor forsake you. — Hebrews 13:5"
+];
+
+// SHOP CONFIG (example)
+const SHOP_ITEMS = [
+  { id: 'milky_maven', name: 'Milky Maven (skin)', price: 500, type: 'skin', desc: 'Faster magnet.' },
+  { id: 'choco_runner', name: 'Choco Runner (skin)', price: 800, type: 'skin', desc: 'Faster base speed.' },
+  { id: 'env_flavorcity', name: 'Flavor City (env)', price: 1200, type: 'env', desc: 'Unlock Flavor City.' }
+];
+
+// GLOBAL STATE (for UI)
+let GLOBAL = {
+  flavorPoints: 0,
+  joyPoints: 0,
+  distance: 0,
+  musicOn: true,
+  scriptureOn: true,
+};
+
+// PHASER GAME CONFIG
+const gameConfig = {
+  type: Phaser.AUTO,
+  parent: 'game-container',
+  width: CONFIG.width,
+  height: CONFIG.height,
+  backgroundColor: 0x87ceeb,
+  scene: [BootScene, GameScene, UIScene],
+  physics: { default: 'arcade', arcade: { debug: false } },
+  pixelArt: false,
+};
+
+// Create the Phaser game
+const game = new Phaser.Game(gameConfig);
+
+/* -------------------------
+   SCENE: BootScene
+   Preloads placeholder assets.
+   ------------------------- */
+function BootScene() { Phaser.Scene.call(this, { key: 'BootScene' }); }
+BootScene.prototype = Object.create(Phaser.Scene.prototype);
+BootScene.prototype.constructor = BootScene;
+BootScene.prototype.preload = function() {
+  // Placeholder graphics: we generate simple textures instead of loading images.
+  this.load.image('bg', null);
+  // create circle/rect textures using graphics then generate texture cache
+};
+BootScene.prototype.create = function() {
+  // Compute lane positions
+  CONFIG.laneY = this.sys.game.config.height * 0.7;
+  const centerX = this.sys.game.config.width / 2;
+  const laneGap = Math.min(160, this.sys.game.config.width / 6);
+  CONFIG.lanesX = [centerX - laneGap, centerX, centerX + laneGap];
+
+  // Create simple textures
+  const g = this.add.graphics();
+  // player
+  g.fillStyle(0x0044cc); g.fillRoundedRect(0,0,64,96,12); g.generateTexture('player', 64, 96);
+  // coins (3 flavors)
+  g.clear(); g.fillStyle(0xffd54f); g.fillCircle(12,12,12); g.generateTexture('coin_original', 24,24);
+  g.clear(); g.fillStyle(0xfff3e0); g.fillCircle(12,12,12); g.generateTexture('coin_milky', 24,24);
+  g.clear(); g.fillStyle(0x8d6e63); g.fillCircle(12,12,12); g.generateTexture('coin_choco', 24,24);
+  // powerups
+  g.clear(); g.fillStyle(0x00c853); g.fillRect(0,0,28,28); g.generateTexture('power_boost',28,28);
+  g.clear(); g.fillStyle(0xff6d00); g.fillRect(0,0,28,28); g.generateTexture('power_magnet',28,28);
+  g.clear(); g.fillStyle(0x40c4ff); g.fillRect(0,0,28,28); g.generateTexture('power_glide',28,28);
+  // scripture scroll
+  g.clear(); g.fillStyle(0xffffff); g.fillRoundedRect(0,0,160,40,8); g.generateTexture('scroll',160,40);
+  // obstacles
+  g.clear(); g.fillStyle(0x5d4037); g.fillRect(0,0,64,20); g.generateTexture('obstacle',64,20);
+
+  // tiny audio placeholders (use oscillator via WebAudio if desired) - skip for prototype
+
+  this.scene.start('GameScene');
+};
+
+/* -------------------------
+   SCENE: GameScene
+   main gameplay
+   ------------------------- */
+function GameScene() { Phaser.Scene.call(this, { key: 'GameScene' }); }
+GameScene.prototype = Object.create(Phaser.Scene.prototype);
+GameScene.prototype.constructor = GameScene;
+
+GameScene.prototype.create = function() {
+  const scene = this;
+
+  // state
+  this.running = true;
+  this.speed = CONFIG.baseSpeed;
+  this.spawnTimer = 0;
+  this.distance = 0;
+  this.lastSpeedIncrease = 0;
+
+  // add background gradient / parallax layers (simple color rectangles)
+  this.cameras.main.setBackgroundColor(0xa0d8ff);
+
+  // player
+  this.player = this.physics.add.sprite(CONFIG.lanesX[1], CONFIG.laneY, 'player').setDepth(10);
+  this.player.setCollideWorldBounds(true);
+  this.player.setSize(40,80).setOffset(12,8);
+
+  // lanes for debug
+  //this.laneGraphics = this.add.graphics();
+  //CONFIG.lanesX.forEach(x=>{ this.laneGraphics.fillStyle(0xffffff,0.05); this.laneGraphics.fillRect(x-2,50,4,this.sys.game.config.height-100) });
+
+  // groups
+  this.coins = this.physics.add.group();
+  this.obstacles = this.physics.add.group();
+  this.powerups = this.physics.add.group();
+  this.scriptures = this.physics.add.group();
+
+  // collisions & overlaps
+  this.physics.add.overlap(this.player, this.coins, this.collectCoin, null, this);
+  this.physics.add.collider(this.player, this.obstacles, this.hitObstacle, null, this);
+  this.physics.add.overlap(this.player, this.powerups, this.collectPowerUp, null, this);
+  this.physics.add.overlap(this.player, this.scriptures, this.collectScripture, null, this);
+
+  // inputs
+  this.cursors = this.input.keyboard.createCursorKeys();
+  this.input.on('pointerdown', this._touchStart, this);
+  this.input.on('pointerup', this._touchEnd, this);
+  this._touch = { startX:0, startY:0, endX:0, endY:0 };
+
+  // jump/slide state
+  this.isJumping = false;
+  this.isSliding = false;
+  this.glideActive = false;
+  this.magnetActive = false;
+  this.boostActive = false;
+
+  // shop/powerup inventory
+  this.powerupInventory = { boost:1, magnet:1, glide:1 };
+
+  // UI hooks (update from scene)
+  this.time.addEvent({ delay: 200, loop: true, callback: () => { updateUI(); } });
+
+  // spawn timer events
+  this.spawnEvent = this.time.addEvent({ delay: CONFIG.spawnInterval, callback: spawnRandom, callbackScope: this, loop: true });
+
+  // speed increases
+  this.time.addEvent({ delay: CONFIG.speedIncreaseInterval, loop: true, callback: () => { this.speed += CONFIG.speedStep; } });
+
+  // simple tutorial hints
+  this.add.text(14, 14, "Swipe / ← → to move. ↑ to jump. ↓ to slide.", { font: "14px Arial", fill: "#222" }).setScrollFactor(0).setDepth(20);
+
+  // helpers for friendly physics gravity
+  this.player.setGravityY(1000);
+
+  // helper: play "gentle music" stub
+  // TODO: hook actual music
+};
+
+// helper - spawn random world objects
+GameScene.prototype.spawnRandom = function() {
+  // Weighted spawn: mostly coins; occasional obstacle/powerup/scripture
+  const roll = Phaser.Math.Between(1, 100);
+  if (roll <= 55) this.spawnCoin();
+  else if (roll <= 80) this.spawnObstacle();
+  else if (roll <= 92) this.spawnPowerUp();
+  else this.spawnScripture();
+};
+
+GameScene.prototype.spawnCoin = function() {
+  const flavors = ['original','milky','chocolate'];
+  const flavor = Phaser.Utils.Array.GetRandom(flavors);
+  const x = Phaser.Utils.Array.GetRandom(CONFIG.lanesX);
+  const coinKey = flavor === 'original' ? 'coin_original' : (flavor === 'milky' ? 'coin_milky' : 'coin_choco');
+  const coin = this.coins.create(x, -20, coinKey).setData('flavor', flavor);
+  coin.setVelocityY(this.speed * 0.6);
+  coin.setCircle(12);
+};
+
+GameScene.prototype.spawnObstacle = function() {
+  const x = Phaser.Utils.Array.GetRandom(CONFIG.lanesX);
+  const obs = this.obstacles.create(x, -10, 'obstacle');
+  obs.setImmovable(true);
+  obs.body.allowGravity = false;
+  obs.setVelocityY(this.speed * 0.7);
+};
+
+GameScene.prototype.spawnPowerUp = function() {
+  const keys = ['power_boost','power_magnet','power_glide'];
+  const types = ['boost','magnet','glide'];
+  const idx = Phaser.Math.Between(0,2);
+  const x = Phaser.Utils.Array.GetRandom(CONFIG.lanesX);
+  const pu = this.powerups.create(x, -20, keys[idx]).setData('type', types[idx]);
+  pu.setVelocityY(this.speed * 0.6);
+};
+
+GameScene.prototype.spawnScripture = function() {
+  const x = Phaser.Utils.Array.GetRandom(CONFIG.lanesX);
+  const sc = this.scriptures.create(x, -20, 'scroll').setData('text', Phaser.Utils.Array.GetRandom(SCRIPTURES));
+  sc.setVelocityY(this.speed * 0.5);
+};
+
+// COLLECTION HANDLERS
+GameScene.prototype.collectCoin = function(player, coin) {
+  const flavor = coin.getData('flavor');
+  const value = CONFIG.flavorCoinValues[flavor] || 5;
+  GLOBAL.flavorPoints += value;
+  // small pop effect
+  this.tweens.add({ targets: coin, scale: 1.4, alpha: 0, duration: 180, onComplete: ()=>coin.destroy() });
+};
+
+GameScene.prototype.collectPowerUp = function(player, pu) {
+  const type = pu.getData('type');
+  if (type === 'boost') this.activateBoost();
+  if (type === 'magnet') this.activateMagnet();
+  if (type === 'glide') this.activateGlide();
+  this.tweens.add({ targets: pu, scale:1.2, alpha:0, duration:160, onComplete: ()=>pu.destroy() });
+};
+
+GameScene.prototype.collectScripture = function(player, scroll) {
+  const txt = scroll.getData('text');
+  showScripture(txt);
+  // Light-up effect: small joy points + brief clearance
+  GLOBAL.joyPoints += 50;
+  this.cameras.main.flash(250, 255, 240, 220);
+  // remove scroll
+  scroll.destroy();
+};
+
+GameScene.prototype.hitObstacle = function(player, obstacle) {
+  // simple hit: end run
+  this.endRun();
+};
+
+// POWERUP EFFECTS
+GameScene.prototype.activateBoost = function() {
+  if (this.boostActive) return;
+  this.boostActive = true;
+  this.speed += 80;
+  this.time.delayedCall(CONFIG.powerUpDurations.boost, () => {
+    this.speed -= 80;
+    this.boostActive = false;
+  });
+};
+
+GameScene.prototype.activateMagnet = function() {
+  if (this.magnetActive) return;
+  this.magnetActive = true;
+  // attract nearby coins
+  const magnetInterval = this.time.addEvent({
+    delay: 60, loop: true,
+    callback: () => {
+      this.coins.getChildren().forEach(c => {
+        this.physics.moveToObject(c, this.player, 300);
+      });
+    }
+  });
+  this.time.delayedCall(CONFIG.powerUpDurations.magnet, () => {
+    magnetInterval.remove();
+    this.magnetActive = false;
+  });
+};
+
+GameScene.prototype.activateGlide = function() {
+  if (this.glideActive) return;
+  this.glideActive = true;
+  // reduce gravity while holding jump
+  const origGravity = this.player.body.gravity.y;
+  this.player.setGravityY(400);
+  this.time.delayedCall(CONFIG.powerUpDurations.glide, () => {
+    this.player.setGravityY(origGravity);
+    this.glideActive = false;
+  });
+};
+
+// INPUT: swipe detection
+GameScene.prototype._touchStart = function(pointer) {
+  this._touch.startX = pointer.x; this._touch.startY = pointer.y;
+};
+GameScene.prototype._touchEnd = function(pointer) {
+  this._touch.endX = pointer.x; this._touch.endY = pointer.y;
+  const dx = this._touch.endX - this._touch.startX;
+  const dy = this._touch.endY - this._touch.startY;
+  const absX = Math.abs(dx), absY = Math.abs(dy);
+  // threshold
+  if (absX > 40 && absX > absY) {
+    if (dx > 0) this.moveLane(1); else this.moveLane(-1);
+  } else if (absY > 40 && absY > absX) {
+    if (dy < 0) this.jump(); else this.slide();
+  } else {
+    // tap: small jump
+    this.jump();
+  }
+};
+
+// lane change: delta -1 or +1
+GameScene.prototype.moveLane = function(delta) {
+  // find current lane index by closest X
+  const curX = this.player.x;
+  let idx = 0; let minD = Infinity;
+  for (let i=0;i<CONFIG.lanesX.length;i++){ const d = Math.abs(CONFIG.lanesX[i]-curX); if (d<minD){minD=d; idx=i;} }
+  let target = Phaser.Math.Clamp(idx + delta, 0, CONFIG.lanesX.length-1);
+  const targetX = CONFIG.lanesX[target];
+  this.tweens.add({ targets: this.player, x: targetX, duration: 120, ease: 'Power2' });
+};
+
+// jump & slide
+GameScene.prototype.jump = function() {
+  if (this.player.body.onFloor() || this.glideActive) {
+    this.player.setVelocityY(-520);
+    this.isJumping = true;
+    this.time.delayedCall(600, ()=> this.isJumping=false);
+  }
+};
+GameScene.prototype.slide = function() {
+  if (this.isSliding) return;
+  this.isSliding = true;
+  // hitbox reduce
+  const origSize = { w: this.player.body.width, h: this.player.body.height };
+  this.player.setSize(origSize.w, origSize.h/2);
+  this.player.y += 12;
+  this.time.delayedCall(600, ()=> {
+    this.player.setSize(origSize.w, origSize.h);
+    this.player.y -= 12;
+    this.isSliding = false;
+  });
+};
+
+// MAIN UPDATE
+GameScene.prototype.update = function(time, delta) {
+  if (!this.running) return;
+
+  // keyboard movement
+  if (Phaser.Input.Keyboard.JustDown(this.cursors.left)) this.moveLane(-1);
+  if (Phaser.Input.Keyboard.JustDown(this.cursors.right)) this.moveLane(1);
+  if (Phaser.Input.Keyboard.JustDown(this.cursors.up)) this.jump();
+  if (Phaser.Input.Keyboard.JustDown(this.cursors.down)) this.slide();
+
+  // update objects downward relative to speed
+  const speedFactor = this.speed * (delta/1000);
+  // update distance
+  this.distance += speedFactor * 0.1;
+  GLOBAL.distance = Math.floor(this.distance / 10);
+
+  // Remove offscreen objects and keep motion smooth
+  [...this.coins.getChildren(), ...this.obstacles.getChildren(), ...this.powerups.getChildren(), ...this.scriptures.getChildren()].forEach(obj=>{
+    if (!obj || !obj.active) return;
+    // if object has custom velocity already set, let physics handle; otherwise set manual velocity to create "runner" feel
+    if (!obj.body.velocity.y) obj.setVelocityY(this.speed * 0.6);
+    if (obj.y > this.sys.game.config.height + 50) { obj.destroy(); }
+  });
+
+  // magnet auto-collect while active is handled by attractor; optionally auto-collect near player
+  if (this.magnetActive) {
+    this.coins.getChildren().forEach(c => {
+      if (Phaser.Math.Distance.Between(c.x,c.y,this.player.x,this.player.y) < 36) {
+        this.collectCoin(this.player, c);
+      }
+    });
+  }
+};
+
+// END RUN
+GameScene.prototype.endRun = function() {
+  this.running = false;
+  // stop spawn timers
+  this.spawnEvent.remove();
+  // show end modal with score
+  document.getElementById('endFlavor').innerText = GLOBAL.flavorPoints;
+  document.getElementById('endDistance').innerText = GLOBAL.distance;
+  showEndModal();
+};
+
+/* -------------------------
+   SCENE: UIScene
+   Manages DOM UI events in parallel to the game
+   ------------------------- */
+function UIScene() { Phaser.Scene.call(this, { key: 'UIScene' }); }
+UIScene.prototype = Object.create(Phaser.Scene.prototype);
+UIScene.prototype.constructor = UIScene;
+UIScene.prototype.create = function() {
+  // Hook DOM buttons
+  document.getElementById('toggleMusic').addEventListener('click', () => {
+    GLOBAL.musicOn = !GLOBAL.musicOn; document.getElementById('toggleMusic').innerText = `Music: ${GLOBAL.musicOn ? 'On' : 'Off'}`;
+    // TODO: actually mute audio
+  });
+  document.getElementById('toggleFaith').addEventListener('click', () => {
+    GLOBAL.scriptureOn = !GLOBAL.scriptureOn; document.getElementById('toggleFaith').innerText = `Scripture: ${GLOBAL.scriptureOn ? 'On' : 'Off'}`;
+  });
+  document.getElementById('openShop').addEventListener('click', openShop);
+  document.getElementById('pauseBtn').addEventListener('click', togglePause);
+  document.getElementById('closeShop').addEventListener('click', closeShop);
+  document.getElementById('restartBtn').addEventListener('click', () => { location.reload(); });
+  // build shop items
+  const shopDiv = document.getElementById('shopItems');
+  SHOP_ITEMS.forEach(item => {
+    const card = document.createElement('div'); card.className = 'shop-card';
+    card.innerHTML = `<strong>${item.name}</strong><div>${item.desc}</div><div>Price: ${item.price}</div>`;
+    const btn = document.createElement('button'); btn.innerText = 'Buy';
+    btn.onclick = () => { buyShopItem(item); };
+    card.appendChild(btn); shopDiv.appendChild(card);
+  });
+
+  updateUI();
+};
+
+function updateUI() {
+  document.getElementById('flavorPoints').innerText = GLOBAL.flavorPoints;
+  document.getElementById('distance').innerText = GLOBAL.distance;
+}
+
+// scripture popup
+function showScripture(text) {
+  if (!GLOBAL.scriptureOn) return;
+  const el = document.getElementById('scripture');
+  el.innerText = text; el.classList.remove('hidden');
+  setTimeout(()=> el.classList.add('hidden'), CONFIG.scriptureDisplayMs);
+}
+
+// shop functions (simple)
+function openShop() { document.getElementById('shopModal').classList.remove('hidden'); }
+function closeShop() { document.getElementById('shopModal').classList.add('hidden'); }
+function buyShopItem(item) {
+  if (GLOBAL.flavorPoints < item.price) {
+    alert('Not enough Flavor Points!');
+    return;
+  }
+  GLOBAL.flavorPoints -= item.price;
+  GLOBAL.joyPoints += Math.floor(item.price / 10); // small bonus
+  alert(`${item.name} purchased!`);
+  updateUI();
+}
+
+// END modal
+function showEndModal() { document.getElementById('endModal').classList.remove('hidden'); }
+
+// small helpers for mobile (avoid double-touch)
+window.addEventListener('touchmove', function(e){ e.preventDefault(); }, { passive:false });
